@@ -6015,10 +6015,11 @@ export class Session {
           : null;
 
       if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands([
-          ...(await agent.session.listCommands()),
-          REFINE_SLASH_COMMAND,
-        ]);
+        const providerCommands = await agent.session.listCommands();
+        const hasProviderRefine = providerCommands.some((cmd) => cmd.name === "refine");
+        const commands = dedupeSlashCommands(
+          hasProviderRefine ? providerCommands : [...providerCommands, REFINE_SLASH_COMMAND],
+        );
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -6042,10 +6043,9 @@ export class Session {
             : {}),
         };
 
-        const commands = dedupeSlashCommands([
-          ...(await this.agentManager.listDraftCommands(sessionConfig)),
-          REFINE_SLASH_COMMAND,
-        ]);
+        const commands = dedupeSlashCommands(
+          await this.agentManager.listDraftCommands(sessionConfig),
+        );
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -6081,6 +6081,17 @@ export class Session {
     }
   }
 
+  private async hasProviderCommand(agentId: string, commandName: string): Promise<boolean> {
+    const agent = this.agentManager.getAgent(agentId);
+    if (!agent?.session?.listCommands) return false;
+    try {
+      const commands = await agent.session.listCommands();
+      return commands.some((cmd) => cmd.name === commandName);
+    } catch {
+      return false;
+    }
+  }
+
   private async handleRefinePromptRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.refine_prompt.request" }>,
   ): Promise<void> {
@@ -6105,6 +6116,9 @@ export class Session {
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
+      if (await this.hasProviderCommand(agentId, "refine")) {
+        throw new Error("This provider defines its own /refine command.");
+      }
       const timeline = await this.agentManager.getTimeline(agentId);
       const refinedPrompt = await refinePrompt({
         timeline,
@@ -10217,6 +10231,73 @@ export class Session {
     return [...images, ...(msg.attachments ?? [])];
   }
 
+  private async tryHandleRefineAgentMessage(
+    agentId: string,
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ): Promise<boolean> {
+    if (msg.sourceAgentId) return false;
+    const refineCmd = parseRefineCommand(msg.text);
+    if (!refineCmd.matched) return false;
+
+    await ensureAgentLoaded(agentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.sessionLogger,
+    });
+    if (await this.hasProviderCommand(agentId, "refine")) return false;
+
+    if (msg.images?.length || msg.attachments?.length) {
+      // Validate/resolve attachments before refining only the text portion.
+      await resolveAgentPrompt({
+        paseoHome: this.paseoHome,
+        text: msg.text,
+        images: msg.images,
+        attachments: msg.attachments,
+        logger: this.sessionLogger,
+      });
+    }
+
+    const runRefine = async (beforeDispatch: () => Promise<void>): Promise<void> => {
+      const timeline = await this.agentManager.getTimeline(agentId);
+      const refinedText = await refinePrompt({
+        timeline,
+        extraInput: refineCmd.extraInput,
+      });
+      await beforeDispatch();
+      await this.agentManager.appendTimelineItem(agentId, {
+        type: "user_message",
+        text: msg.text,
+        ...(msg.messageId ? { messageId: msg.messageId, clientMessageId: msg.messageId } : {}),
+      });
+      await this.agentManager.appendTimelineItem(agentId, {
+        type: "assistant_message",
+        text: refinedText,
+      });
+    };
+
+    if (msg.messageId) {
+      await this.messageReceipts.send({
+        agentId,
+        messageId: msg.messageId,
+        request: { type: "refine", text: msg.text },
+        send: runRefine,
+      });
+    } else {
+      await runRefine(async () => {});
+    }
+
+    this.emit({
+      type: "send_agent_message_response",
+      payload: {
+        requestId: msg.requestId,
+        agentId,
+        accepted: true,
+        error: null,
+      },
+    });
+    return true;
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -10236,38 +10317,7 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
-      const refineCmd = !msg.sourceAgentId
-        ? parseRefineCommand(msg.text)
-        : ({ matched: false } as const);
-      if (refineCmd.matched) {
-        await ensureAgentLoaded(agentId, {
-          agentManager: this.agentManager,
-          agentStorage: this.agentStorage,
-          logger: this.sessionLogger,
-        });
-        const timeline = await this.agentManager.getTimeline(agentId);
-        await this.agentManager.appendTimelineItem(agentId, {
-          type: "user_message",
-          text: msg.text,
-          ...(msg.messageId ? { messageId: msg.messageId, clientMessageId: msg.messageId } : {}),
-        });
-        const refinedText = await refinePrompt({
-          timeline,
-          extraInput: refineCmd.extraInput,
-        });
-        await this.agentManager.appendTimelineItem(agentId, {
-          type: "assistant_message",
-          text: refinedText,
-        });
-        this.emit({
-          type: "send_agent_message_response",
-          payload: {
-            requestId: msg.requestId,
-            agentId,
-            accepted: true,
-            error: null,
-          },
-        });
+      if (await this.tryHandleRefineAgentMessage(agentId, msg)) {
         return;
       }
 

@@ -69,6 +69,11 @@ export function extractRecentConversationMessages(
   return messages.slice(-limit);
 }
 
+/**
+ * Note: For now, Groq (GROQ_API_KEY) is the primary configured refinement provider
+ * and is used directly without an explicit opt-in flag or destination disclosure.
+ * Revisit explicit opt-in / provider visibility before broadening provider defaults.
+ */
 export function resolveRefineProviderConfig(
   env: NodeJS.ProcessEnv = process.env,
 ): RefineProviderConfig | null {
@@ -128,7 +133,7 @@ export function formatRefinedPromptResponse(
 ): string {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return "Unable to refine prompt: the refinement model returned an empty response.";
+    throw new Error("Unable to refine prompt: the refinement model returned an empty response.");
   }
   if (format === "plain") {
     const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n```(?:\s*\n([\s\S]*))?$/);
@@ -230,7 +235,9 @@ export async function refinePrompt(input: {
 }): Promise<string> {
   const recentMessages = extractRecentConversationMessages(input.timeline, 4);
   if (recentMessages.length === 0 && !input.extraInput?.trim()) {
-    return "No prior conversation messages or draft text were found to refine. Provide a draft after `/refine` or send a message first.";
+    throw new Error(
+      "No prior conversation messages or draft text were found to refine. Provide a draft after `/refine` or send a message first.",
+    );
   }
 
   const config = resolveRefineProviderConfig(input.env);

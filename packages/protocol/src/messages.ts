@@ -4299,6 +4299,8 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceBaseBranch: z.boolean().optional(),
         // COMPAT(checkoutWorktreeList): added after v0.16.2, remove gate after 2027-11-19.
         checkoutWorktreeList: z.boolean().optional(),
+        // COMPAT(promptRefinement): added in v0.19.0, remove gate after 2027-12-03.
+        promptRefinement: z.boolean().optional(),
         // COMPAT(worktreeRefActions): added after v0.16.2, remove gate after 2027-11-19.
         // Hosts without it check out a change request even when asked to branch off it.
         worktreeRefActions: z.boolean().optional(),

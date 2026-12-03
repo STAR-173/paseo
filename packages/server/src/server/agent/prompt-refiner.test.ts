@@ -86,7 +86,7 @@ describe("resolveRefineProviderConfig", () => {
 });
 
 describe("formatRefinedPromptResponse", () => {
-  test("wraps plain text in a markdown code block and preserves existing fenced blocks", () => {
+  test("wraps plain text in a markdown code block, strips fences in plain mode, and throws on empty", () => {
     expect(formatRefinedPromptResponse("Implement X with Y")).toBe(
       "```markdown\nImplement X with Y\n```",
     );
@@ -95,13 +95,15 @@ describe("formatRefinedPromptResponse", () => {
     expect(formatRefinedPromptResponse(fenced, "plain")).toBe(
       "Implement X\n\nClarification: which DB?",
     );
+    expect(() => formatRefinedPromptResponse("   ")).toThrow("empty response");
   });
 });
 
 describe("refinePrompt", () => {
-  test("returns guidance when there is no history or draft", async () => {
-    const result = await refinePrompt({ timeline: [], extraInput: "" });
-    expect(result).toContain("No prior conversation messages");
+  test("throws guidance error when there is no history or draft", async () => {
+    await expect(refinePrompt({ timeline: [], extraInput: "" })).rejects.toThrow(
+      "No prior conversation messages",
+    );
   });
 
   test("throws when no API key is configured", async () => {

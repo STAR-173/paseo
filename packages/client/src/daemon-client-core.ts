@@ -7066,6 +7066,11 @@ export class DaemonClientCore {
     error: string | null;
     requestId: string;
   }> {
+    if (this.getLastServerInfoMessage()?.features?.promptRefinement !== true) {
+      throw new Error(
+        "This host does not support prompt refinement yet. Update the Paseo daemon on that machine and try again.",
+      );
+    }
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
