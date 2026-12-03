@@ -21,6 +21,7 @@ import { tmpdir } from "os";
 import { join, resolve as resolvePath } from "path";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { REFINE_SLASH_COMMAND } from "./agent/prompt-refiner.js";
 
 import {
   assertPullRequestAutoMergeDisableReady,
@@ -6323,6 +6324,7 @@ test.each([
       messages,
       permissions,
       agentManager: {
+        waitForAgentClose: async () => undefined,
         getAgent: () => undefined,
         getAgentBackgroundWorkSummary: () => ({ count: inventory.length }),
         listAgentBackgroundWork: () => inventory,
@@ -6783,7 +6785,8 @@ test("deduplicates repeated command names in list_commands_response for live age
       kind: "skill" as const,
     },
   ];
-  const expected = [duplicateCommands[0], duplicateCommands[1]];
+  const expectedLive = [duplicateCommands[0], duplicateCommands[1], REFINE_SLASH_COMMAND];
+  const expectedDraft = [duplicateCommands[0], duplicateCommands[1]];
 
   const liveMessages: SessionOutboundMessage[] = [];
   const liveSession = createSessionForTest({
@@ -6807,7 +6810,7 @@ test("deduplicates repeated command names in list_commands_response for live age
       agentId: "agent-1",
       requestId: "req-live",
       error: null,
-      commands: expected,
+      commands: expectedLive,
     },
   });
 
@@ -6831,7 +6834,7 @@ test("deduplicates repeated command names in list_commands_response for live age
       agentId: "draft-1",
       requestId: "req-draft",
       error: null,
-      commands: expected,
+      commands: expectedDraft,
     },
   });
 });
@@ -7652,6 +7655,7 @@ describe("session agent_update and agent_stream ordering", () => {
       providerSnapshotManager: providers.manager,
       permissions: ["workspace.read"],
       agentManager: {
+        waitForAgentClose: async () => undefined,
         getAgent: () => undefined,
         getAgentBackgroundWorkSummary: () => undefined,
         subscribe: (callback: (event: AgentManagerEvent) => void) => {
@@ -7744,5 +7748,242 @@ describe("session agent_update and agent_stream ordering", () => {
     } finally {
       await session.cleanup();
     }
+  });
+});
+
+describe("/refine command in Session", () => {
+  const originalFetch = globalThis.fetch;
+  const originalGroqKey = process.env.GROQ_API_KEY;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (originalGroqKey === undefined) {
+      delete process.env.GROQ_API_KEY;
+    } else {
+      process.env.GROQ_API_KEY = originalGroqKey;
+    }
+  });
+
+  test("refines last 4 timeline messages and appends assistant_message without dispatching to agent", async () => {
+    process.env.GROQ_API_KEY = "gsk_test_session";
+    const fetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const promptInput = body.messages[1]?.content ?? "";
+      expect(promptInput).not.toContain("too old");
+      expect(promptInput).toContain("msg 2");
+      expect(promptInput).toContain("msg 5");
+      expect(promptInput).toContain("keep it concise");
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "```markdown\nBuild feature X concisely\n```" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    const appended: unknown[] = [];
+    const agentRun = vi.fn();
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: () =>
+          ({
+            id: "agent-1",
+            config: { provider: "claude", cwd: "/tmp/repo" },
+            status: "idle",
+            session: { run: agentRun },
+          }) as never,
+        getTimeline: async () => [
+          { type: "user_message", text: "too old" },
+          { type: "assistant_message", text: "msg 2" },
+          { type: "user_message", text: "msg 3" },
+          { type: "assistant_message", text: "msg 4" },
+          { type: "user_message", text: "msg 5" },
+        ],
+        appendTimelineItem: async (_agentId, item) => {
+          appended.push(item);
+          return { seq: appended.length, epoch: 1, retirementCount: 0 };
+        },
+      },
+      agentStorage: {
+        get: async () => ({ id: "agent-1", cwd: "/tmp/repo", provider: "claude" }) as never,
+      },
+    });
+
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "req-refine-1",
+      agentId: "agent-1",
+      text: "/refine keep it concise",
+      messageId: "msg-refine-1",
+    });
+
+    expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+      payload: {
+        requestId: "req-refine-1",
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+      },
+    });
+    expect(agentRun).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(appended).toEqual([
+      {
+        type: "user_message",
+        text: "/refine keep it concise",
+        messageId: "msg-refine-1",
+        clientMessageId: "msg-refine-1",
+      },
+      {
+        type: "assistant_message",
+        text: "```markdown\nBuild feature X concisely\n```",
+      },
+    ]);
+  });
+
+  test("agent.refine_prompt.request returns plain refined prompt without modifying timeline", async () => {
+    process.env.GROQ_API_KEY = "gsk_test_session_rpc";
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "```markdown\nBuild feature X concisely\n```" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    const appended: unknown[] = [];
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: () =>
+          ({
+            id: "agent-1",
+            config: { provider: "claude", cwd: "/tmp/repo" },
+            status: "idle",
+            session: {},
+          }) as never,
+        getTimeline: async () => [{ type: "user_message", text: "build feature x" }],
+        appendTimelineItem: async (_agentId, item) => {
+          appended.push(item);
+          return { seq: appended.length, epoch: 1, retirementCount: 0 };
+        },
+      },
+      agentStorage: {
+        get: async () => ({ id: "agent-1", cwd: "/tmp/repo", provider: "claude" }) as never,
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.refine_prompt.request",
+      requestId: "req-refine-rpc-1",
+      agentId: "agent-1",
+      extraInput: "keep it concise",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(appended).toEqual([]);
+    expect(findByType(messages, "agent.refine_prompt.response")).toMatchObject({
+      payload: {
+        requestId: "req-refine-rpc-1",
+        agentId: "agent-1",
+        refinedPrompt: "Build feature X concisely",
+        error: null,
+      },
+    });
+  });
+
+  test("does not append user_message when refinement fails and preserves provider-owned /refine", async () => {
+    delete process.env.GROQ_API_KEY;
+    const appended: unknown[] = [];
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: () =>
+          ({
+            id: "agent-1",
+            config: { provider: "claude", cwd: "/tmp/repo" },
+            status: "idle",
+            session: {},
+          }) as never,
+        getTimeline: async () => [{ type: "user_message", text: "build feature x" }],
+        appendTimelineItem: async (_agentId, item) => {
+          appended.push(item);
+          return { seq: appended.length, epoch: 1, retirementCount: 0 };
+        },
+      },
+      agentStorage: {
+        get: async () => ({ id: "agent-1", cwd: "/tmp/repo", provider: "claude" }) as never,
+      },
+    });
+
+    await session.handleMessage({
+      type: "send_agent_message_request",
+      requestId: "req-refine-fail",
+      agentId: "agent-1",
+      text: "/refine",
+      messageId: "msg-refine-fail",
+    });
+
+    expect(appended).toEqual([]);
+    expect(findByType(messages, "send_agent_message_response")).toMatchObject({
+      payload: {
+        requestId: "req-refine-fail",
+        agentId: "agent-1",
+        accepted: false,
+      },
+    });
+
+    const providerRefineMessages: SessionOutboundMessage[] = [];
+    const providerRefineSession = createSessionForTest({
+      messages: providerRefineMessages,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: () =>
+          ({
+            id: "agent-2",
+            config: { provider: "claude", cwd: "/tmp/repo" },
+            status: "idle",
+            session: {
+              listCommands: async () => [
+                {
+                  name: "refine",
+                  description: "Provider refine",
+                  argumentHint: "",
+                  kind: "command",
+                },
+              ],
+            },
+          }) as never,
+      },
+      agentStorage: {
+        get: async () => ({ id: "agent-2", cwd: "/tmp/repo", provider: "claude" }) as never,
+      },
+    });
+
+    await providerRefineSession.handleMessage({
+      type: "agent.refine_prompt.request",
+      requestId: "req-provider-refine",
+      agentId: "agent-2",
+    });
+    expect(findByType(providerRefineMessages, "agent.refine_prompt.response")).toMatchObject({
+      payload: {
+        requestId: "req-provider-refine",
+        agentId: "agent-2",
+        refinedPrompt: null,
+        error: "This provider defines its own /refine command.",
+      },
+    });
   });
 });

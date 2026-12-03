@@ -2318,6 +2318,8 @@ export class VoiceAssistantWebSocketServer {
         workspaceBaseBranch: true,
         // COMPAT(checkoutWorktreeList): added after v0.16.2, remove gate after 2027-11-19.
         checkoutWorktreeList: true,
+        // COMPAT(promptRefinement): added in v0.19.0, remove gate after 2027-12-03.
+        promptRefinement: true,
         // COMPAT(worktreeRefActions): added after v0.16.2, remove gate after 2027-11-19.
         worktreeRefActions: true,
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.

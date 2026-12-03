@@ -185,6 +185,7 @@ import {
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
+import { REFINE_SLASH_COMMAND, parseRefineCommand, refinePrompt } from "./agent/prompt-refiner.js";
 import {
   buildAgentPrompt,
   resolveAgentPrompt,
@@ -3916,6 +3917,9 @@ export class Session {
       case "list_commands_request":
         await this.handleListCommandsRequest(msg);
         return;
+      case "agent.refine_prompt.request":
+        await this.handleRefinePromptRequest(msg);
+        return;
       case "register_push_token":
         this.handleRegisterPushToken(msg.token, msg.preferences);
         return;
@@ -6011,7 +6015,11 @@ export class Session {
           : null;
 
       if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+        const providerCommands = await agent.session.listCommands();
+        const hasProviderRefine = providerCommands.some((cmd) => cmd.name === "refine");
+        const commands = dedupeSlashCommands(
+          hasProviderRefine ? providerCommands : [...providerCommands, REFINE_SLASH_COMMAND],
+        );
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -6068,6 +6076,72 @@ export class Session {
           commands: [],
           error: getErrorMessage(error),
           requestId,
+        },
+      });
+    }
+  }
+
+  private async hasProviderCommand(agentId: string, commandName: string): Promise<boolean> {
+    const agent = this.agentManager.getAgent(agentId);
+    if (!agent?.session?.listCommands) return false;
+    try {
+      const commands = await agent.session.listCommands();
+      return commands.some((cmd) => cmd.name === commandName);
+    } catch {
+      return false;
+    }
+  }
+
+  private async handleRefinePromptRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.refine_prompt.request" }>,
+  ): Promise<void> {
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId: msg.agentId,
+          refinedPrompt: null,
+          error: resolved.error,
+          requestId: msg.requestId,
+        },
+      });
+      return;
+    }
+
+    try {
+      const agentId = resolved.agentId;
+      await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      if (await this.hasProviderCommand(agentId, "refine")) {
+        throw new Error("This provider defines its own /refine command.");
+      }
+      const timeline = await this.agentManager.getTimeline(agentId);
+      const refinedPrompt = await refinePrompt({
+        timeline,
+        extraInput: msg.extraInput,
+        format: "plain",
+      });
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId,
+          refinedPrompt,
+          error: null,
+          requestId: msg.requestId,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId: resolved.agentId,
+          refinedPrompt: null,
+          error: errorToFriendlyMessage(error),
+          requestId: msg.requestId,
         },
       });
     }
@@ -10157,6 +10231,73 @@ export class Session {
     return [...images, ...(msg.attachments ?? [])];
   }
 
+  private async tryHandleRefineAgentMessage(
+    agentId: string,
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ): Promise<boolean> {
+    if (msg.sourceAgentId) return false;
+    const refineCmd = parseRefineCommand(msg.text);
+    if (!refineCmd.matched) return false;
+
+    await ensureAgentLoaded(agentId, {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.sessionLogger,
+    });
+    if (await this.hasProviderCommand(agentId, "refine")) return false;
+
+    if (msg.images?.length || msg.attachments?.length) {
+      // Validate/resolve attachments before refining only the text portion.
+      await resolveAgentPrompt({
+        paseoHome: this.paseoHome,
+        text: msg.text,
+        images: msg.images,
+        attachments: msg.attachments,
+        logger: this.sessionLogger,
+      });
+    }
+
+    const runRefine = async (beforeDispatch: () => Promise<void>): Promise<void> => {
+      const timeline = await this.agentManager.getTimeline(agentId);
+      const refinedText = await refinePrompt({
+        timeline,
+        extraInput: refineCmd.extraInput,
+      });
+      await beforeDispatch();
+      await this.agentManager.appendTimelineItem(agentId, {
+        type: "user_message",
+        text: msg.text,
+        ...(msg.messageId ? { messageId: msg.messageId, clientMessageId: msg.messageId } : {}),
+      });
+      await this.agentManager.appendTimelineItem(agentId, {
+        type: "assistant_message",
+        text: refinedText,
+      });
+    };
+
+    if (msg.messageId) {
+      await this.messageReceipts.send({
+        agentId,
+        messageId: msg.messageId,
+        request: { type: "refine", text: msg.text },
+        send: runRefine,
+      });
+    } else {
+      await runRefine(async () => {});
+    }
+
+    this.emit({
+      type: "send_agent_message_response",
+      payload: {
+        requestId: msg.requestId,
+        agentId,
+        accepted: true,
+        error: null,
+      },
+    });
+    return true;
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -10176,6 +10317,9 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      if (await this.tryHandleRefineAgentMessage(agentId, msg)) {
+        return;
+      }
 
       const { prompt, uploadedImages } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,

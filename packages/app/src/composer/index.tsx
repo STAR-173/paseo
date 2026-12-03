@@ -1854,12 +1854,53 @@ function ComposerContentImpl({
     [client, serverId, stagedSwitch, supportsForgeSearch, t],
   );
 
+  const runRefineSlashCommand = useCallback(
+    async (extraInput: string) => {
+      if (!client) {
+        setSendError(t("workspace.terminal.hostDisconnected"));
+        return;
+      }
+      const startRevision = getDraftRevision();
+      setSendError(null);
+      setIsProcessing(true);
+      try {
+        const result = await client.refinePrompt({
+          agentId: agentIdRef.current,
+          ...(extraInput ? { extraInput } : {}),
+        });
+        if (result.error || !result.refinedPrompt) {
+          setSendError(result.error ?? t("composer.errors.failedToSend"));
+          return;
+        }
+        // Preserve any draft edits the user made while refinement was in flight,
+        // and leave attached images/files untouched.
+        if (getDraftRevision() !== startRevision) {
+          return;
+        }
+        replaceUserInput(result.refinedPrompt);
+        focusInput();
+      } catch (error) {
+        setSendError(error instanceof Error ? error.message : t("composer.errors.failedToSend"));
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [client, focusInput, getDraftRevision, replaceUserInput, setIsProcessing, setSendError, t],
+  );
+
   const sendMessageWithContent = useCallback(
     async (
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
+      if (!onSubmitMessageRef.current) {
+        const refineMatch = outgoingMessage.trim().match(/^\/refine(?:\s+([\s\S]*))?$/i);
+        if (refineMatch) {
+          await runRefineSlashCommand((refineMatch[1] ?? "").trim());
+          return;
+        }
+      }
       const result = await submitAgentInput({
         message: outgoingMessage,
         attachments: outgoingAttachments,
@@ -1913,6 +1954,7 @@ function ComposerContentImpl({
       supportsQueue,
       setSelectedAttachments,
       replaceUserInput,
+      runRefineSlashCommand,
       stagedSwitch,
       submitBehavior,
       submitMessage,
