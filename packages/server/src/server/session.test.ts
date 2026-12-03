@@ -7845,4 +7845,59 @@ describe("/refine command in Session", () => {
       },
     ]);
   });
+
+  test("agent.refine_prompt.request returns plain refined prompt without modifying timeline", async () => {
+    process.env.GROQ_API_KEY = "gsk_test_session_rpc";
+    const fetchMock = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "```markdown\nBuild feature X concisely\n```" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    globalThis.fetch = fetchMock;
+
+    const appended: unknown[] = [];
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        waitForAgentClose: async () => undefined,
+        getAgent: () =>
+          ({
+            id: "agent-1",
+            config: { provider: "claude", cwd: "/tmp/repo" },
+            status: "idle",
+            session: {},
+          }) as never,
+        getTimeline: async () => [{ type: "user_message", text: "build feature x" }],
+        appendTimelineItem: async (_agentId, item) => {
+          appended.push(item);
+          return { seq: appended.length, epoch: 1, retirementCount: 0 };
+        },
+      },
+      agentStorage: {
+        get: async () => ({ id: "agent-1", cwd: "/tmp/repo", provider: "claude" }) as never,
+      },
+    });
+
+    await session.handleMessage({
+      type: "agent.refine_prompt.request",
+      requestId: "req-refine-rpc-1",
+      agentId: "agent-1",
+      extraInput: "keep it concise",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(appended).toEqual([]);
+    expect(findByType(messages, "agent.refine_prompt.response")).toMatchObject({
+      payload: {
+        requestId: "req-refine-rpc-1",
+        agentId: "agent-1",
+        refinedPrompt: "Build feature X concisely",
+        error: null,
+      },
+    });
+  });
 });

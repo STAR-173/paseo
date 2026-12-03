@@ -122,10 +122,22 @@ export function resolveRefineProviderConfig(
   return null;
 }
 
-export function formatRefinedPromptResponse(raw: string): string {
+export function formatRefinedPromptResponse(
+  raw: string,
+  format: "markdown" | "plain" = "markdown",
+): string {
   const trimmed = raw.trim();
   if (!trimmed) {
     return "Unable to refine prompt: the refinement model returned an empty response.";
+  }
+  if (format === "plain") {
+    const fenced = trimmed.match(/^```[^\n]*\n([\s\S]*?)\n```(?:\s*\n([\s\S]*))?$/);
+    if (fenced) {
+      const promptBody = (fenced[1] ?? "").trim();
+      const trailing = (fenced[2] ?? "").trim();
+      return trailing ? `${promptBody}\n\n${trailing}` : promptBody;
+    }
+    return trimmed;
   }
   if (/```[\s\S]*```/.test(trimmed)) {
     return trimmed;
@@ -212,6 +224,7 @@ async function callGemini(
 export async function refinePrompt(input: {
   timeline: readonly AgentTimelineItem[];
   extraInput?: string;
+  format?: "markdown" | "plain";
   env?: NodeJS.ProcessEnv;
   fetchFn?: typeof fetch;
 }): Promise<string> {
@@ -234,5 +247,5 @@ export async function refinePrompt(input: {
       ? await callOpenAiCompatible(config, userContent, fetchFn)
       : await callGemini(config, userContent, fetchFn);
 
-  return formatRefinedPromptResponse(raw);
+  return formatRefinedPromptResponse(raw, input.format ?? "markdown");
 }

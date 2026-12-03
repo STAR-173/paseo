@@ -3917,6 +3917,9 @@ export class Session {
       case "list_commands_request":
         await this.handleListCommandsRequest(msg);
         return;
+      case "agent.refine_prompt.request":
+        await this.handleRefinePromptRequest(msg);
+        return;
       case "register_push_token":
         this.handleRegisterPushToken(msg.token, msg.preferences);
         return;
@@ -6073,6 +6076,58 @@ export class Session {
           commands: [],
           error: getErrorMessage(error),
           requestId,
+        },
+      });
+    }
+  }
+
+  private async handleRefinePromptRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.refine_prompt.request" }>,
+  ): Promise<void> {
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId: msg.agentId,
+          refinedPrompt: null,
+          error: resolved.error,
+          requestId: msg.requestId,
+        },
+      });
+      return;
+    }
+
+    try {
+      const agentId = resolved.agentId;
+      await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      const timeline = await this.agentManager.getTimeline(agentId);
+      const refinedPrompt = await refinePrompt({
+        timeline,
+        extraInput: msg.extraInput,
+        format: "plain",
+      });
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId,
+          refinedPrompt,
+          error: null,
+          requestId: msg.requestId,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.refine_prompt.response",
+        payload: {
+          agentId: resolved.agentId,
+          refinedPrompt: null,
+          error: errorToFriendlyMessage(error),
+          requestId: msg.requestId,
         },
       });
     }

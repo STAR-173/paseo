@@ -7056,6 +7056,27 @@ export class DaemonClientCore {
     });
   }
 
+  async refinePrompt(options: {
+    agentId: string;
+    extraInput?: string;
+    requestId?: string;
+  }): Promise<{
+    agentId: string;
+    refinedPrompt: string | null;
+    error: string | null;
+    requestId: string;
+  }> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "agent.refine_prompt.request",
+        agentId: options.agentId,
+        ...(options.extraInput ? { extraInput: options.extraInput } : {}),
+      },
+      responseType: "agent.refine_prompt.response",
+    });
+  }
+
   // ============================================================================
   // Permissions
   // ============================================================================

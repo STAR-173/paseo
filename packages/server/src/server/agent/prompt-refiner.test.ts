@@ -92,6 +92,9 @@ describe("formatRefinedPromptResponse", () => {
     );
     const fenced = "```markdown\nImplement X\n```\n\nClarification: which DB?";
     expect(formatRefinedPromptResponse(fenced)).toBe(fenced);
+    expect(formatRefinedPromptResponse(fenced, "plain")).toBe(
+      "Implement X\n\nClarification: which DB?",
+    );
   });
 });
 

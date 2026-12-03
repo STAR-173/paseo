@@ -1920,9 +1920,44 @@ function ComposerContentImpl({
     ],
   );
 
+  const runRefineSlashCommand = useCallback(
+    async (extraInput: string) => {
+      if (!client) {
+        setSendError(t("workspace.terminal.hostDisconnected"));
+        return;
+      }
+      setSendError(null);
+      setIsProcessing(true);
+      try {
+        const result = await client.refinePrompt({
+          agentId: agentIdRef.current,
+          ...(extraInput ? { extraInput } : {}),
+        });
+        if (result.error || !result.refinedPrompt) {
+          setSendError(result.error ?? t("composer.errors.failedToSend"));
+          return;
+        }
+        replaceUserInput(result.refinedPrompt);
+        focusInput();
+      } catch (error) {
+        setSendError(error instanceof Error ? error.message : t("composer.errors.failedToSend"));
+      } finally {
+        setIsProcessing(false);
+      }
+    },
+    [client, focusInput, replaceUserInput, setIsProcessing, setSendError, t],
+  );
+
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
       const outgoingAttachments = buildOutgoingAttachments(attachments);
+      if (!onSubmitMessageRef.current) {
+        const refineMatch = payload.text.trim().match(/^\/refine(?:\s+([\s\S]*))?$/i);
+        if (refineMatch) {
+          void runRefineSlashCommand((refineMatch[1] ?? "").trim());
+          return;
+        }
+      }
       const clientSlashCommand = resolveClientSlashCommand({
         text: payload.text,
         hasAttachments: outgoingAttachments.length > 0,
@@ -1951,6 +1986,7 @@ function ComposerContentImpl({
       runClientSlashCommand,
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
+      runRefineSlashCommand,
       sendMessageWithContent,
     ],
   );

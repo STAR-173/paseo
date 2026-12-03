@@ -3504,6 +3504,13 @@ export const ListCommandsRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const RefinePromptRequestSchema = z.object({
+  type: z.literal("agent.refine_prompt.request"),
+  agentId: z.string(),
+  extraInput: z.string().optional(),
+  requestId: z.string(),
+});
+
 export const RegisterPushTokenMessageSchema = z.object({
   type: z.literal("register_push_token"),
   token: z.string(),
@@ -4039,6 +4046,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ClientHeartbeatMessageSchema,
   PingMessageSchema,
   ListCommandsRequestSchema,
+  RefinePromptRequestSchema,
   RegisterPushTokenMessageSchema,
   PushUnregisterRequestSchema,
   ListTerminalsRequestSchema,
@@ -7642,6 +7650,16 @@ export const ListCommandsResponseSchema = z.object({
   }),
 });
 
+export const RefinePromptResponseSchema = z.object({
+  type: z.literal("agent.refine_prompt.response"),
+  payload: z.object({
+    agentId: z.string(),
+    refinedPrompt: z.string().nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
 // ============================================================================
 // Terminal Outbound Messages
 // ============================================================================
@@ -8433,6 +8451,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   UsageListReportsUpdateMessageSchema,
   UsageListReportsResponseMessageSchema,
   ListCommandsResponseSchema,
+  RefinePromptResponseSchema,
   ListTerminalsResponseSchema,
   TerminalsChangedSchema,
   CreateTerminalResponseSchema,
@@ -8948,6 +8967,8 @@ export type ClearAgentAttentionResponseMessage = z.infer<
 export type ClientHeartbeatMessage = z.infer<typeof ClientHeartbeatMessageSchema>;
 export type ListCommandsRequest = z.infer<typeof ListCommandsRequestSchema>;
 export type ListCommandsResponse = z.infer<typeof ListCommandsResponseSchema>;
+export type RefinePromptRequest = z.infer<typeof RefinePromptRequestSchema>;
+export type RefinePromptResponse = z.infer<typeof RefinePromptResponseSchema>;
 export type RegisterPushTokenMessage = z.infer<typeof RegisterPushTokenMessageSchema>;
 export type PushUnregisterRequest = z.infer<typeof PushUnregisterRequestSchema>;
 export type PushUnregisterResponse = z.infer<typeof PushUnregisterResponseSchema>;
