@@ -185,6 +185,7 @@ import {
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
+import { REFINE_SLASH_COMMAND, parseRefineCommand, refinePrompt } from "./agent/prompt-refiner.js";
 import {
   buildAgentPrompt,
   resolveAgentPrompt,
@@ -6011,7 +6012,10 @@ export class Session {
           : null;
 
       if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
+        const commands = dedupeSlashCommands([
+          ...(await agent.session.listCommands()),
+          REFINE_SLASH_COMMAND,
+        ]);
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -6035,9 +6039,10 @@ export class Session {
             : {}),
         };
 
-        const commands = dedupeSlashCommands(
-          await this.agentManager.listDraftCommands(sessionConfig),
-        );
+        const commands = dedupeSlashCommands([
+          ...(await this.agentManager.listDraftCommands(sessionConfig)),
+          REFINE_SLASH_COMMAND,
+        ]);
         this.emit({
           type: "list_commands_response",
           payload: {
@@ -10176,6 +10181,40 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      const refineCmd = !msg.sourceAgentId
+        ? parseRefineCommand(msg.text)
+        : ({ matched: false } as const);
+      if (refineCmd.matched) {
+        await ensureAgentLoaded(agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+        const timeline = await this.agentManager.getTimeline(agentId);
+        await this.agentManager.appendTimelineItem(agentId, {
+          type: "user_message",
+          text: msg.text,
+          ...(msg.messageId ? { messageId: msg.messageId, clientMessageId: msg.messageId } : {}),
+        });
+        const refinedText = await refinePrompt({
+          timeline,
+          extraInput: refineCmd.extraInput,
+        });
+        await this.agentManager.appendTimelineItem(agentId, {
+          type: "assistant_message",
+          text: refinedText,
+        });
+        this.emit({
+          type: "send_agent_message_response",
+          payload: {
+            requestId: msg.requestId,
+            agentId,
+            accepted: true,
+            error: null,
+          },
+        });
+        return;
+      }
 
       const { prompt, uploadedImages } = await resolveAgentPrompt({
         paseoHome: this.paseoHome,
